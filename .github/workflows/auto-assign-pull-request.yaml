@@ -1,12 +1,38 @@
 name: 'Auto Assign Pull Request'
+# Native replacement for the third-party auto-assign action: plain REST calls
+# through the runner's preinstalled `gh`. Uses `pull_request`, not
+# `pull_request_target`, which GitHub blocks on public repos since 2026-12-02.
 on:
-  pull_request_target:
-    types: [opened, ready_for_review]
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  pull-requests: write # request reviewers
+  issues: write # set assignees
 
 jobs:
-  add-reviews:
+  assign:
+    # Fork and Dependabot PRs only get a read-only token, so the API calls
+    # would fail: skip them.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      OWNER: ${{ github.repository_owner }}
+      AUTHOR: ${{ github.event.pull_request.user.login }}
+      REVIEWERS: ${{ github.repository_owner }} raffaelecrafa # space-separated
     steps:
-      - uses: kentaro-m/auto-assign-action@v2.0.0
-        with:
-          configuration-path: '.github/configs/auto-assign-pull-request-configs.yaml'
+      - name: Assign the PR to the repository owner
+        run: gh api --method POST "repos/$REPO/issues/$PR/assignees" -f "assignees[]=$OWNER"
+
+      - name: Request reviews (GitHub forbids reviewing your own PR)
+        run: |
+          for reviewer in $REVIEWERS; do
+            [ "$reviewer" = "$AUTHOR" ] && continue
+            gh api --method POST "repos/$REPO/pulls/$PR/requested_reviewers" -f "reviewers[]=$reviewer"
+          done
